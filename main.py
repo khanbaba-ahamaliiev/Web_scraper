@@ -1,44 +1,62 @@
 import sys
 import asyncio
-from crawl import crawl_site_async
-from json_report import write_json_report
+import argparse
+import logging
+from crawl import crawl_site_async, PageData
+from reports import (
+    write_json_report,
+    write_markdown_report,
+    write_csv_report
+)
 
+
+logger = logging.getLogger(__name__)
+
+def write_report(page_data: dict[str, PageData], report_format: str) -> None:
+    if report_format == "json":
+        write_json_report(page_data)
+    elif report_format == "csv":
+        write_csv_report(page_data)
+    elif report_format == "md":
+        write_markdown_report(page_data)
+    else:
+        logger.error("Invalid report format: %s", report_format)
+        sys.exit(1)
 
 
 async def main()->None:
-    args = sys.argv
+    parser = argparse.ArgumentParser(description="Async Web Crawler")
+    parser.add_argument("base_url", help="Starting URL to crawl")
+    parser.add_argument("--max_concurrency", type=int,default=5, help="Max concurrent requests")
+    parser.add_argument("--max_pages", type=int,default=20, help="Max pages to crawl")
+    parser.add_argument("--report_format", choices=["json", "csv", "md"], default="json", help="Report format")
 
-    if len(args) < 4:
-        print("usage python main.py <base_url> <max_concurrency> <max_pages>")
-        sys.exit(1)
 
-    if len(args) > 4:
-        print('too many arguments provided')
-        sys.exit(1)
+    args = parser.parse_args()
 
-    base_url = sys.argv[1]
+    base_url = args.base_url
+    max_concurrency = args.max_concurrency
+    max_pages = args.max_pages
+    report_format = args.report_format
 
-    if not args[2].isdigit():
-        print("max_concurrency must be an integer")
-        sys.exit(1)
-    if not args[3].isdigit():
-        print("max_pages must be an integer")
-        sys.exit(1)
-
-    max_concurrency = int(args[2])
-    max_pages = int(args[3])
-
-    print(f"starting async crawl of: {base_url}")
+    logger.info("starting async crawl of: %s", base_url)
 
     page_data = await crawl_site_async(base_url, max_concurrency, max_pages)
 
-    print(f"Crawling complete. Found {len(page_data)} pages.")
+    logger.info("Crawling complete. Found %d pages.", len(page_data))
 
-    write_json_report(page_data)
+    write_report(page_data, report_format)
 
     sys.exit(0)
 
-if __name__ == '__main__':
+def run() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S"
+    )
     asyncio.run(main())
 
 
+if __name__ == '__main__':
+    run()

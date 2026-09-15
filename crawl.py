@@ -1,6 +1,8 @@
 from urllib.parse import urlparse, urljoin
 from bs4 import BeautifulSoup, Tag
 from typing import TypedDict
+from urllib.robotparser import RobotFileParser
+import logging
 import asyncio
 import aiohttp
 
@@ -12,6 +14,8 @@ class PageData(TypedDict):
     outgoing_links: list[str]
     image_urls: list[str]
 
+
+logger = logging.getLogger(__name__)
 
 def normalize_url(url: str) -> str:
     parsed_url = urlparse(url)
@@ -30,15 +34,17 @@ def get_first_paragraph_from_html(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     main_tag = soup.find('main')
 
-    if isinstance(main_tag, Tag):
-        p_tag = main_tag.find('p')
-    else:
-        p_tag = None
+    candidates = main_tag.find_all('p') if isinstance(main_tag, Tag) else []
+    if not candidates:
+        candidates = soup.find_all('p')
 
-    if not p_tag:
-        p_tag = soup.find('p')
+    for p_tag in candidates:
+        if isinstance(p_tag, Tag):
+            text = p_tag.get_text(strip=True)
+            if text:
+                return text
 
-    return p_tag.get_text(strip=True) if isinstance(p_tag, Tag) else ""
+    return ""
 
 
 def get_urls_from_html(html: str, base_url: str) -> list[str]:
@@ -81,6 +87,12 @@ def extract_page_data(html: str, page_url: str) -> PageData:
 
 
 class AsyncCrawler:
+    USER_AGENT = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    )
+
     def __init__(self, base_url: str, max_concurrency: int, max_pages:int) -> None:
         self._base_url = base_url
         self._max_concurrency: int = max_concurrency
@@ -93,10 +105,30 @@ class AsyncCrawler:
         self._session: aiohttp.ClientSession | None = None
         self._should_stop = False
         self._all_tasks: set[asyncio.Task[None]] = set()
+        self._robot_parser = RobotFileParser()
 
     async def __aenter__(self):
-        self._session = aiohttp.ClientSession()
+        timeout = aiohttp.ClientTimeout(total=10)
+
+        headers = {"User-Agent": self.USER_AGENT}
+
+        self._session = aiohttp.ClientSession(timeout=timeout, headers=headers)
+
+        await self._load_robots()
+
         return self
+
+    async def _load_robots(self) -> None:
+        parsed = urlparse(self._base_url)
+        robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
+        self._robot_parser.set_url(robots_url)
+        try:
+            async with self._session.get(robots_url) as resp:
+                text = await resp.text()
+            self._robot_parser.parse(text.splitlines())
+            logger.info("Loaded robots.txt from %s", robots_url)
+        except Exception as e:
+            logger.warning("Could not load robots.txt: %s", e)
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self._session.close()
@@ -110,7 +142,7 @@ class AsyncCrawler:
 
             if len(self._page_data) >= self._max_pages:
                 self._should_stop = True
-                print("Reached maximum number of pages to crawl.")
+                logger.info("Reached maximum number of pages to crawl.")
                 for task in self._all_tasks:
                     if not task.done():
                         task.cancel()
@@ -119,22 +151,23 @@ class AsyncCrawler:
 
     async def get_html(self, url: str) -> str | None:
         try:
-            assert self._session is not None
-            async with self._session.get(url) as response:
+            if self._session is None:
+                raise RuntimeError("Session not initialized")
 
+            async with self._session.get(url) as response:
                 if response.status >= 400:
-                    print(f"Error: HTTP {response.status} for {url}")
+                    logger.warning("HTTP %s for %s", response.status, url)
                     return None
 
                 content_type = response.headers.get("content-type", "")
 
                 if "text/html" not in content_type:
-                    print(f"Error: Non-HTML content {content_type} for {url}")
+                    logger.warning("Non-HTML content: %s for %s", content_type, url)
                     return None
 
                 return await response.text()
         except Exception as e:
-            print(f"Error fetching {url}: {e}")
+            logger.error("Error fetching %s: %s", url, e, exc_info=True)
             return None
 
 
@@ -146,6 +179,11 @@ class AsyncCrawler:
         if current_url_obj.netloc != self._base_domain:
             return
 
+        if not self._robot_parser.can_fetch(self.USER_AGENT, current_url):
+            logger.info("Blocked by robots.txt: %s", current_url)
+            return
+
+
         normalized_url = normalize_url(current_url)
 
         is_new = await self.add_page_visit(normalized_url)
@@ -153,8 +191,10 @@ class AsyncCrawler:
             return
 
         async with self._semaphore:
-            print(
-                f"Crawling {current_url} (Active: {self._max_concurrency - self._semaphore._value})"
+            logger.debug(
+                "Crawling %s (Active: %d)",
+                current_url,
+                self._max_concurrency - len(self._all_tasks),
             )
 
             html = await self.get_html(current_url)
@@ -164,7 +204,8 @@ class AsyncCrawler:
                 return
 
             page_info = extract_page_data(html, current_url)
-            self._page_data[normalized_url] = page_info
+            async with self._lock:
+                self._page_data[normalized_url] = page_info
 
             next_urls = get_urls_from_html(html, self._base_url)
 

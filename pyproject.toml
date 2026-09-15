@@ -1,11 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "web-scraper"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.1.1"
+description = "Async web crawler that collects headings, paragraphs, links and images and exports them to JSON, CSV or Markdown."
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+
 dependencies = [
-    "aiohttp>=3.14.1",
-    "beautifulsoup4>=4.15.0",
-    "requests>=2.34.2",
+    "aiohttp>=3.9",
+    "beautifulsoup4>=4.12",
 ]
+
+[project.scripts]
+web-scraper = "main:run"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
+
+[tool.setuptools]
+py-modules = ["main", "crawl", "reports"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

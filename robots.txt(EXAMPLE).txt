@@ -1,0 +1,13 @@
+User-agent: GoodBot
+Disallow: /
+
+User-agent: *
+Disallow: /admin/
+Disallow: /private/
+Disallow: /api/
+Disallow: /login
+Disallow: /cart/
+Allow: /
+Crawl-delay: 1
+
+Sitemap: https://example.com/sitemap.xml
